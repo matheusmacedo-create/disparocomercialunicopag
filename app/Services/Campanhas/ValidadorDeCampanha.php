@@ -113,12 +113,15 @@ final class ValidadorDeCampanha
         }
 
         $publico = (array) ($campaign->publico ?? []);
-        $temPublico = array_filter((array) ($publico['listas'] ?? [])) !== []
-            || (int) ($publico['segment_id'] ?? 0) > 0
-            || (int) (($publico['campanha_anterior'] ?? [])['campaign_id'] ?? 0) > 0;
 
-        if (! $temPublico) {
+        if (! PublicoDaCampanha::temInclusao($publico)) {
             $problemas[] = 'Defina o público: pelo menos uma base, um segmento ou uma campanha anterior. Campanha sem público não existe (seria a base inteira).';
+        }
+
+        // O montador ignora chave que não conhece: uma exclusão com nome errado deixaria passar quem devia
+        // sair. O painel grava só as chaves certas; isto pega rascunho antigo da API.
+        if (($desconhecidas = PublicoDaCampanha::chavesDesconhecidas($publico)) !== []) {
+            $problemas[] = 'O público tem chave que o Disparo não lê ('.implode(', ', $desconhecidas).'): refaça o público.';
         }
 
         // Referência apagada depois de montar o público (segmento, base, campanha anterior) não pode passar.

@@ -254,6 +254,16 @@ class FluxoDeCampanhaTest extends TestCase
         } catch (ValidationException $e) {
             $this->assertStringContainsString('Defina o público', implode(' ', $e->errors()['campanha']));
         }
+
+        // Rascunho gravado pela API antes da validação: a exclusão com nome errado seria ignorada.
+        $antiga = $this->campanha(['publico' => ['listas' => [$this->lista->id], 'excluir_base' => [$this->lista->id]]]);
+
+        try {
+            app(FluxoDeCampanha::class)->simular($antiga, $admin);
+            $this->fail('chave desconhecida no público');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('chave que o Disparo não lê (excluir_base)', implode(' ', $e->errors()['campanha']));
+        }
     }
 
     /** `status`/`aprovado_por` fora do $fillable: um `set()` forjado no Livewire não aprova nada. */

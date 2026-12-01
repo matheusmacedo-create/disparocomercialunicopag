@@ -524,6 +524,16 @@ origem); `GET /senders/{id}/templates`; `GET /contacts/{telefone}` (mascarado); 
 rascunho) e `GET /campaigns/{id}`. Aprovação, início, pausa e cancelamento **só no painel**: a API não tem
 usuário humano para o quatro olhos.
 
+**`publico` no `POST /campaigns` `[código 01/12/2026]`** (`App\Services\Campanhas\PublicoDaCampanha`, a mesma
+limpeza do formulário): o `MontadorDePublico` ignora chave que não conhece, **sem aviso**. Sem inclusão o
+`ValidadorDeCampanha` já recusava a prévia (não vira a base inteira), mas uma exclusão com nome errado
+(`excluir_base` no lugar de `excluir_listas`) deixava passar quem devia sair. Agora a API responde 422 para:
+chave fora de `listas`, `segment_id`, `campanha_anterior` (`campaign_id`, `status`), `excluir_listas`,
+`excluir_tags` (dizendo qual); base, tag, segmento ou campanha que não existe; status de destinatário
+desconhecido; público só com exclusões. Grava o público limpo (ids inteiros, sem repetição). Sem `publico` o
+rascunho continua aceito. O validador da prévia também recusa chave desconhecida (rascunho antigo da API).
+Motivo: integração do painel de marketing, que supôs `"publico": {"base": [12]}`.
+
 ## 12. Painel `[código]`
 
 Grupos: **Contatos** (Contatos, Bases, Tags, Segmentos, Importações, Bloqueios, Conversas), **Disparos**
@@ -649,6 +659,12 @@ no painel do Forge; `php artisan disparo:diagnostico` tem de terminar sem ✗.
   nulo) e `GET /api/v1/campaigns/{id}`. Aprovar/iniciar/pausar/cancelar ficam fora: quatro olhos só no painel.
 
 ## Histórico de atualizações
+
+### 2026-12-01 - Público validado na API de campanhas
+Ver 11. `POST /api/v1/campaigns` recusa chave desconhecida no `publico`, referência que não existe e público só
+com exclusões, e grava a versão limpa (`PublicoDaCampanha`, compartilhada com o formulário). O validador da
+prévia passou a recusar chave desconhecida. Correção de entendimento: campanha sem inclusão nunca pegou a base
+inteira (a prévia recusa); o risco era a exclusão ignorada.
 
 ### 2026-11-06 - Horário do webhook no fuso certo; provável bloqueio passa a ser gravado
 

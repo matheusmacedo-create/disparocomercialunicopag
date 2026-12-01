@@ -6,9 +6,12 @@ namespace Tests\Feature\Api;
 
 use App\Models\Campaign;
 use App\Models\Contact;
+use App\Models\ContactList;
 use App\Models\MessageTemplate;
+use App\Models\Segment;
 use App\Models\Sender;
 use App\Models\Suppression;
+use App\Models\Tag;
 use App\Support\Batimentos;
 use App\Support\Telefone;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -136,13 +139,14 @@ class ApiV1Test extends TestCase
     public function test_cria_campanha_em_rascunho_sem_criador_e_consulta(): void
     {
         $sender = Sender::factory()->create();
+        $base = ContactList::factory()->create();
 
         $resposta = $this->postJson('/api/v1/campaigns', [
             'nome' => 'Oferta via MCP',
             'sender_id' => $sender->id,
             'template_nome' => 'oferta_maquininha_v1',
             'variaveis' => ['corpo' => ['{{primeiro_nome|tudo bem}}']],
-            'publico' => ['listas' => [1]],
+            'publico' => ['listas' => [$base->id]],
             'status' => 'aprovada',
         ], ['X-API-Key' => self::CHAVE])
             ->assertStatus(201)
@@ -163,5 +167,108 @@ class ApiV1Test extends TestCase
 
         $this->getJson('/api/v1/campaigns/999', ['X-API-Key' => self::CHAVE])->assertStatus(404);
         $this->postJson('/api/v1/campaigns', ['nome' => 'x'], ['X-API-Key' => self::CHAVE])->assertStatus(422);
+    }
+
+    /**
+     * O montador ignora chave que não conhece: `base` no lugar de `listas` ou `excluir_base` no lugar de
+     * `excluir_listas` passariam calados. A API recusa e diz qual chave (integração do painel de marketing).
+     */
+    public function test_publico_com_chave_desconhecida_e_recusado(): void
+    {
+        $sender = Sender::factory()->create();
+        $base = ContactList::factory()->create();
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['base' => [$base->id]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico' => 'Chave desconhecida no público: base']);
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['listas' => [$base->id], 'excluir_base' => [$base->id]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico' => 'excluir_base']);
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['campanha_anterior' => ['campanha' => 1]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico' => 'campanha_anterior.campanha']);
+
+        // Lista JSON no lugar do objeto: as chaves viram 0, 1...
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, [$base->id]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico' => 'Chave desconhecida no público: 0']);
+
+        $this->assertSame(0, Campaign::query()->count());
+    }
+
+    public function test_publico_so_com_exclusao_ou_com_referencia_inexistente_e_recusado(): void
+    {
+        $sender = Sender::factory()->create();
+        $base = ContactList::factory()->create();
+        $tag = Tag::query()->create(['nome' => 'vip']);
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['excluir_listas' => [$base->id], 'excluir_tags' => [$tag->id]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico' => 'Defina o público']);
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['listas' => [$base->id, 999]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico.listas.1' => 'A base 999 não existe.']);
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['segment_id' => 999]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico.segment_id' => 'O segmento 999 não existe.']);
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['listas' => [$base->id], 'excluir_tags' => [999]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico.excluir_tags.0' => 'A tag 999 não existe.']);
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['campanha_anterior' => ['campaign_id' => 999, 'status' => ['sumiu']]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico.campanha_anterior.campaign_id', 'publico.campanha_anterior.status.0']);
+
+        $this->assertSame(0, Campaign::query()->count());
+    }
+
+    /** O público válido é gravado limpo, como o painel grava: ids inteiros, sem repetição, sem vazios. */
+    public function test_publico_valido_e_gravado_limpo_e_sem_publico_continua_rascunho(): void
+    {
+        $sender = Sender::factory()->create();
+        $base = ContactList::factory()->create();
+        $tag = Tag::query()->create(['nome' => 'vip']);
+        $segmento = Segment::query()->create(['nome' => 'Com tag vip', 'regras' => ['tags' => [$tag->id]]]);
+
+        $id = $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, [
+            'listas' => [(string) $base->id, $base->id],
+            'segment_id' => $segmento->id,
+            'excluir_tags' => [$tag->id],
+            'excluir_listas' => [],
+        ]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(201)
+            ->json('id');
+
+        $this->assertSame(
+            ['listas' => [$base->id], 'excluir_tags' => [$tag->id], 'segment_id' => $segmento->id],
+            Campaign::query()->find($id)->publico,
+        );
+
+        // Sem público o rascunho continua aceito: o validador da prévia cobra antes de aprovar.
+        $semPublico = $this->campanhaComPublico($sender, []);
+        unset($semPublico['publico']);
+        $this->postJson('/api/v1/campaigns', $semPublico, ['X-API-Key' => self::CHAVE])
+            ->assertStatus(201)
+            ->assertJsonPath('publico', null);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $publico
+     * @return array<string, mixed>
+     */
+    private function campanhaComPublico(Sender $sender, array $publico): array
+    {
+        return [
+            'nome' => 'Recuperação pelo painel de marketing',
+            'sender_id' => $sender->id,
+            'objetivo' => Campaign::OBJETIVO_RECUPERAR,
+            'template_nome' => 'recuperacao_v1',
+            'publico' => $publico,
+        ];
     }
 }
