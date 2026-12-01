@@ -171,6 +171,24 @@ class CampanhasPainelTest extends TestCase
         $this->assertNull($campanha->aprovado_por);
     }
 
+    /** As contas do público por account_id só chegam pela API: editar a campanha no painel não as apaga. */
+    public function test_editar_no_painel_mantem_as_contas_do_publico_da_api(): void
+    {
+        $operador = $this->usuario(Permissions::ROLE_OPERATOR);
+        $this->actingAs($operador);
+        $campanha = $this->campanhaRascunho($operador);
+        $campanha->forceFill(['publico' => ((array) $campanha->publico) + ['account_ids' => ['10', '20']]])->save();
+
+        Livewire::test(EditCampaign::class, ['record' => $campanha->getRouteKey()])
+            ->assertOk()
+            ->assertSee('2 conta(s) por account_id')
+            ->fillForm(['nome' => 'Nome editado'])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        $this->assertSame(['10', '20'], $campanha->refresh()->publico['account_ids']);
+    }
+
     public function test_editar_campanha_aguardando_aprovacao_volta_a_rascunho(): void
     {
         $operador = $this->usuario(Permissions::ROLE_OPERATOR);

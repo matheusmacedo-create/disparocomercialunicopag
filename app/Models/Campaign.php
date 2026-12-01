@@ -82,6 +82,7 @@ class Campaign extends Model
         return [
             'variaveis' => 'array',
             'publico' => 'array',
+            'publico_rejeitados' => 'array',
             'regras' => 'array',
             'simulacao' => 'array',
             'custo_estimado' => 'float',

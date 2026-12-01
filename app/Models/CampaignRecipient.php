@@ -167,6 +167,12 @@ class CampaignRecipient extends Model
             'fora_da_janela_contato' => 'Fora da janela no fuso do contato',
             'template_qualidade' => 'Template com qualidade baixa na Meta',
             'historico_pendente' => 'Histórico da Kapso desatualizado',
+            // Público por account_id (API): conta que não virou contato.
+            'conta_nao_encontrada' => 'Conta não encontrada no KYC',
+            'conta_nao_aprovada' => 'Conta ainda não aprovada',
+            'conta_bloqueada' => 'Conta bloqueada ou descredenciada',
+            'conta_sem_telefone' => 'Conta sem telefone',
+            'contato_anonimizado' => 'Telefone anonimizado (pedido do titular)',
         ];
     }
 }

@@ -517,12 +517,41 @@ ativação do KYC cobre esse período) até existir consulta ao KYC - regra oper
 - O envio grava a mensagem `pending` **antes** do POST; se o webhook chegou antes do wamid ser gravado e
   criou a linha, o envio adota essa linha (vínculo com campanha/régua) e descarta a sua `[revisão]`.
 
-## 11. API `/api/v1` (X-API-Key = `API_KEY`) `[código]`
+## 11. API `/api/v1` (X-API-Key, uma chave por cliente) `[código]`
 
 `GET /health`; `GET /suppressions?since=` e `POST /suppressions` (contrato com o KYC: hash, escopo, motivo,
-origem); `GET /senders/{id}/templates`; `GET /contacts/{telefone}` (mascarado); `POST /campaigns` (só
-rascunho) e `GET /campaigns/{id}`. Aprovação, início, pausa e cancelamento **só no painel**: a API não tem
-usuário humano para o quatro olhos.
+origem); `POST /suppressions/consulta`; `GET /senders/{id}/templates`; `GET /contacts/{telefone}`
+(mascarado); `POST /campaigns` (só rascunho) e `GET /campaigns/{id}`. Aprovação, início, pausa e
+cancelamento **só no painel**: a API não tem usuário humano para o quatro olhos.
+
+**Clientes da API `[código 01/12/2026]`** (`App\Support\ClientesDaApi`): `API_KEYS=marketing:chave,kyc:outra`
+(nome `a-z0-9_-` até 30, chave com 32+ caracteres; `php artisan disparo:gerar-chave-api {cliente}` gera e não
+grava nada). A `API_KEY` antiga continua valendo como o cliente `padrao`. Sem nenhuma das duas, 503. O nome do
+cliente vira a `origem` padrão das supressões gravadas pela API (`api` para `padrao`), vai no evento `criada`
+da campanha e em `campaigns.api_cliente`. O `disparo:diagnostico` lista os clientes e as entradas ignoradas.
+Motivo: com a chave única, um vazamento num lado obrigava a trocar em todos.
+
+**Consulta de bloqueados `[código 01/12/2026]`**: `POST /suppressions/consulta {"telefones": [...]}`, até 1.000
+por chamada. Para quem tem o telefone em claro e não tem o pepper (a lista do `GET` vem só em hash): devolve
+`bloqueados` (`telefone` como veio, `escopo`, `sender_id`, `motivo`, `desde`; só supressão vigente),
+`invalidos` e `consultados`. Liberada não volta.
+
+**Idempotency-Key no `POST /campaigns` `[código 01/12/2026]`**: a mesma chave do mesmo cliente devolve a
+campanha já criada (200, header `Idempotent-Replayed: true`); com outro corpo, 409. O corpo é comparado por
+hash com as chaves dos objetos em ordem. Único por (`api_cliente`, `idempotencia_chave`); duas chamadas
+simultâneas: a segunda cai no índice único e recebe a resposta da primeira. Chave com mais de 100 caracteres,
+422. Sem o header, cada chamada cria uma campanha.
+
+**Público por `account_id` `[código 01/12/2026]`** (`ContasDoPublico`): `"publico": {"account_ids": [...]}`,
+até 1.000, conta como inclusão. Conta que já tem contato entra direto. Para as outras o Disparo pergunta ao KYC
+(`UNICOPAG_CONTAS_ENDPOINT` = `GET /api/disparo/contas?ids=`, mesma chave dos sellers, lotes de 200), que
+devolve telefone e nome de quem pode receber campanha e o motivo das demais; o contato nasce como o da base
+de sellers (origem unicopag, tipo `cliente`, consentimento `cliente_ativo`). O painel de marketing nunca manda
+telefone. O que não vira contato fica em `campaigns.publico_rejeitados` (`conta_nao_encontrada`,
+`conta_nao_aprovada`, `conta_bloqueada`, `conta_sem_telefone`, `contato_anonimizado`) e soma em `motivos` da
+prévia. KYC configurado e fora do ar = 503 e nada é criado; sem a rota configurada, a conta sem contato é
+`conta_nao_encontrada`. O formulário do painel não tem campo para as contas: mostra quantas são e preserva
+`account_ids` ao editar. Telefone que pediu para parar vira contato e segue bloqueado pela supressão.
 
 **`publico` no `POST /campaigns` `[código 01/12/2026]`** (`App\Services\Campanhas\PublicoDaCampanha`, a mesma
 limpeza do formulário): o `MontadorDePublico` ignora chave que não conhece, **sem aviso**. Sem inclusão o
@@ -659,6 +688,12 @@ no painel do Forge; `php artisan disparo:diagnostico` tem de terminar sem ✗.
   nulo) e `GET /api/v1/campaigns/{id}`. Aprovar/iniciar/pausar/cancelar ficam fora: quatro olhos só no painel.
 
 ## Histórico de atualizações
+
+### 2026-12-01 - API para o painel de marketing: chave por cliente, idempotência, consulta e contas
+Ver 11. `API_KEYS` (uma chave por cliente, a antiga vira `padrao`) e `disparo:gerar-chave-api`;
+`POST /suppressions/consulta` (bloqueados por telefone, até 1.000); `Idempotency-Key` no `POST /campaigns`;
+público por `account_id` com as contas sem contato buscadas no KYC (`UNICOPAG_CONTAS_ENDPOINT`) e as rejeitadas
+na prévia. Migração `campaigns`: `api_cliente`, `idempotencia_chave`, `idempotencia_hash`, `publico_rejeitados`.
 
 ### 2026-12-01 - Público validado na API de campanhas
 Ver 11. `POST /api/v1/campaigns` recusa chave desconhecida no `publico`, referência que não existe e público só

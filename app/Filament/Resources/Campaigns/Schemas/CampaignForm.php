@@ -132,6 +132,15 @@ class CampaignForm
                             ->multiple()
                             ->options(fn (): array => Tag::query()->orderBy('nome')->pluck('nome', 'id')->all())
                             ->searchable(),
+                        Placeholder::make('contas_da_api')
+                            ->label('Contas (pela API)')
+                            ->content(fn (?Campaign $record): string => sprintf(
+                                '%d conta(s) por account_id; %d não viraram contato (veja os motivos na prévia). Editar as bases acima não muda as contas.',
+                                count(PublicoDaCampanha::contas((array) ($record?->publico ?? []))),
+                                count((array) ($record?->publico_rejeitados ?? [])),
+                            ))
+                            ->visible(fn (?Campaign $record): bool => PublicoDaCampanha::contas((array) ($record?->publico ?? [])) !== [])
+                            ->columnSpanFull(),
                     ]),
 
                 Section::make('Regras e agenda')

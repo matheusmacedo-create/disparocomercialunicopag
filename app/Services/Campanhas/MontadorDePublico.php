@@ -59,6 +59,14 @@ final class MontadorDePublico
             }
         });
 
+        // Contas do público por account_id que não viraram contato (sem telefone, bloqueadas, fora do KYC).
+        foreach ((array) ($campaign->publico_rejeitados ?? []) as $rejeitada) {
+            $motivo = (string) ($rejeitada['motivo'] ?? 'conta_nao_encontrada');
+            $resumo['total']++;
+            $resumo['excluidos']++;
+            $resumo['motivos'][$motivo] = ($resumo['motivos'][$motivo] ?? 0) + 1;
+        }
+
         arsort($resumo['motivos']);
 
         // O que a aprovação precisa ver (KB 2.2): custo, teto restante e em quantos dias sai.
@@ -159,6 +167,12 @@ final class MontadorDePublico
 
         if ($listas !== []) {
             $query->whereHas('lists', fn (Builder $q) => $q->whereIn('contact_lists.id', $listas));
+        }
+
+        // Público por account_id (API): os contatos das contas, criados na hora a partir do KYC
+        // ({@see ContasDoPublico}); a conta que não virou contato está em `publico_rejeitados`.
+        if (($contas = PublicoDaCampanha::contas($publico)) !== []) {
+            $query->whereIn('account_id', $contas);
         }
 
         if ((int) ($anterior['campaign_id'] ?? 0) > 0) {

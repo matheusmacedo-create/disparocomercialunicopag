@@ -18,8 +18,11 @@ use Illuminate\Validation\Rule;
  */
 final class PublicoDaCampanha
 {
-    /** As chaves que o MontadorDePublico lê. */
-    public const CHAVES = ['listas', 'segment_id', 'campanha_anterior', 'excluir_listas', 'excluir_tags'];
+    /** As chaves que o MontadorDePublico lê. `account_ids` só chega pela API (sem campo no formulário). */
+    public const CHAVES = ['listas', 'segment_id', 'campanha_anterior', 'account_ids', 'excluir_listas', 'excluir_tags'];
+
+    /** Contas por campanha no público por account_id. */
+    public const MAXIMO_DE_CONTAS = 1000;
 
     /** As chaves de `campanha_anterior`. */
     public const CHAVES_CAMPANHA_ANTERIOR = ['campaign_id', 'status'];
@@ -55,12 +58,30 @@ final class PublicoDaCampanha
             ];
         }
 
+        if (($contas = self::contas($publico)) !== []) {
+            $limpo['account_ids'] = $contas;
+        }
+
         return $limpo;
     }
 
     /**
-     * Pelo menos uma base, um segmento ou uma campanha anterior. Sem isso o montador pegaria a base
-     * inteira de contatos.
+     * As contas do público por account_id, como texto (é string no contato), sem repetição.
+     *
+     * @param  array<string, mixed>  $publico
+     * @return list<string>
+     */
+    public static function contas(array $publico): array
+    {
+        return array_values(array_unique(array_filter(
+            array_map(fn (mixed $id): string => is_scalar($id) ? trim((string) $id) : '', (array) ($publico['account_ids'] ?? [])),
+            fn (string $id): bool => $id !== '' && $id !== '0',
+        )));
+    }
+
+    /**
+     * Pelo menos uma base, um segmento, uma campanha anterior ou uma lista de contas. Sem isso o montador
+     * pegaria a base inteira de contatos.
      *
      * @param  array<string, mixed>  $publico
      */
@@ -68,7 +89,7 @@ final class PublicoDaCampanha
     {
         $limpo = self::limpar($publico);
 
-        return isset($limpo['listas']) || isset($limpo['segment_id']) || isset($limpo['campanha_anterior']);
+        return isset($limpo['listas']) || isset($limpo['segment_id']) || isset($limpo['campanha_anterior']) || isset($limpo['account_ids']);
     }
 
     /**
@@ -108,6 +129,8 @@ final class PublicoDaCampanha
             'publico.campanha_anterior.campaign_id' => ['required_with:publico.campanha_anterior', 'integer', Rule::exists('campaigns', 'id')],
             'publico.campanha_anterior.status' => ['sometimes', 'nullable', 'array'],
             'publico.campanha_anterior.status.*' => ['string', Rule::in(array_keys(CampaignRecipient::statusLabels()))],
+            'publico.account_ids' => ['sometimes', 'nullable', 'array', 'max:'.self::MAXIMO_DE_CONTAS],
+            'publico.account_ids.*' => ['integer', 'min:1'],
             'publico.excluir_listas' => ['sometimes', 'nullable', 'array'],
             'publico.excluir_listas.*' => ['integer', Rule::exists('contact_lists', 'id')],
             'publico.excluir_tags' => ['sometimes', 'nullable', 'array'],
@@ -125,6 +148,9 @@ final class PublicoDaCampanha
             'publico.segment_id.exists' => 'O segmento :input não existe.',
             'publico.campanha_anterior.campaign_id.exists' => 'A campanha :input não existe.',
             'publico.campanha_anterior.status.*.in' => 'Status de destinatário desconhecido: :input.',
+            'publico.account_ids.max' => 'No máximo '.self::MAXIMO_DE_CONTAS.' contas por campanha.',
+            'publico.account_ids.*.integer' => 'account_id inválido: :input.',
+            'publico.account_ids.*.min' => 'account_id inválido: :input.',
         ];
     }
 }

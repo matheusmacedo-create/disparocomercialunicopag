@@ -12,9 +12,12 @@ use App\Models\Segment;
 use App\Models\Sender;
 use App\Models\Suppression;
 use App\Models\Tag;
+use App\Services\Campanhas\MontadorDePublico;
 use App\Support\Batimentos;
+use App\Support\ClientesDaApi;
 use App\Support\Telefone;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -107,6 +110,66 @@ class ApiV1Test extends TestCase
 
         $this->postJson('/api/v1/suppressions', ['telefone' => '123'], ['X-API-Key' => self::CHAVE])->assertStatus(422);
         $this->postJson('/api/v1/suppressions', [], ['X-API-Key' => self::CHAVE])->assertStatus(422);
+    }
+
+    /** Uma chave por cliente (API_KEYS); a antiga segue como `padrao`; o nome do cliente vira a origem. */
+    public function test_chave_por_cliente_identifica_quem_chama(): void
+    {
+        $marketing = str_repeat('m', 40);
+        config(['disparo.api_keys' => 'marketing:'.$marketing.', curta:abc, Errado!:'.str_repeat('x', 40)]);
+
+        $this->getJson('/api/v1/health', ['X-API-Key' => $marketing])->assertOk();
+        $this->getJson('/api/v1/health', ['X-API-Key' => self::CHAVE])->assertOk();
+        $this->getJson('/api/v1/health', ['X-API-Key' => 'abc'])->assertStatus(401);
+        $this->getJson('/api/v1/health', ['X-API-Key' => str_repeat('x', 40)])->assertStatus(401);
+        $this->assertSame(['curta', 'Errado!'], ClientesDaApi::ignoradas());
+
+        $a = Contact::factory()->create();
+        $b = Contact::factory()->create();
+        $this->postJson('/api/v1/suppressions', ['telefone' => $a->telefone], ['X-API-Key' => $marketing])->assertStatus(201);
+        $this->postJson('/api/v1/suppressions', ['telefone' => $b->telefone], ['X-API-Key' => self::CHAVE])->assertStatus(201);
+
+        $this->assertSame('marketing', Suppression::query()->where('telefone_hash', $a->telefone_hash)->sole()->origem);
+        $this->assertSame('api', Suppression::query()->where('telefone_hash', $b->telefone_hash)->sole()->origem);
+
+        // Só API_KEYS, sem a chave antiga: a API continua ligada.
+        config(['disparo.api_key' => '']);
+        $this->getJson('/api/v1/health', ['X-API-Key' => $marketing])->assertOk();
+        $this->getJson('/api/v1/health', ['X-API-Key' => self::CHAVE])->assertStatus(401);
+
+        config(['disparo.api_keys' => '']);
+        $this->getJson('/api/v1/health', ['X-API-Key' => $marketing])->assertStatus(503);
+    }
+
+    /** O painel de marketing tem o telefone em claro e não tem o pepper: pergunta quais estão bloqueados. */
+    public function test_consulta_bloqueados_por_lista_de_telefones(): void
+    {
+        Suppression::suprimir('+5521987654321', Suppression::MOTIVO_PEDIU_PARA_PARAR, 'resposta');
+        Suppression::suprimir('+5511912345678', Suppression::MOTIVO_PEDIU_PARA_PARAR, 'resposta');
+        Suppression::query()->where('telefone_hash', Telefone::hash('+5511912345678'))->update(['liberada_em' => now()]);
+        $sender = Sender::factory()->create();
+        Suppression::suprimir('+5531999998888', Suppression::MOTIVO_META_MARKETING_STOPPED, 'meta', $sender->id, Suppression::ESCOPO_MARKETING);
+
+        $resposta = $this->postJson('/api/v1/suppressions/consulta', ['telefones' => [
+            '(21) 98765-4321',      // bloqueado, com máscara
+            '+55 11 91234-5678',    // liberado: não volta
+            '5531999998888',        // parou o marketing de um remetente
+            '5521912340000',        // sem bloqueio
+            '123',                  // inválido
+        ]], ['X-API-Key' => self::CHAVE])
+            ->assertOk()
+            ->assertJsonPath('consultados', 5)
+            ->assertJsonPath('invalidos', ['123'])
+            ->assertJsonCount(2, 'bloqueados');
+
+        $bloqueados = collect($resposta->json('bloqueados'))->keyBy('telefone');
+        $this->assertSame('tudo', $bloqueados['(21) 98765-4321']['escopo']);
+        $this->assertNull($bloqueados['(21) 98765-4321']['sender_id']);
+        $this->assertSame('marketing', $bloqueados['5531999998888']['escopo']);
+        $this->assertSame($sender->id, $bloqueados['5531999998888']['sender_id']);
+
+        $this->postJson('/api/v1/suppressions/consulta', ['telefones' => array_fill(0, 1001, '5521912340000')], ['X-API-Key' => self::CHAVE])->assertStatus(422);
+        $this->postJson('/api/v1/suppressions/consulta', ['telefones' => []], ['X-API-Key' => self::CHAVE])->assertStatus(422);
     }
 
     public function test_templates_do_remetente_e_contato_mascarado(): void
@@ -255,6 +318,112 @@ class ApiV1Test extends TestCase
         $this->postJson('/api/v1/campaigns', $semPublico, ['X-API-Key' => self::CHAVE])
             ->assertStatus(201)
             ->assertJsonPath('publico', null);
+    }
+
+    /** A mesma Idempotency-Key do mesmo cliente devolve a campanha já criada; corpo diferente é 409. */
+    public function test_idempotency_key_nao_cria_campanha_em_dobro(): void
+    {
+        $sender = Sender::factory()->create();
+        $base = ContactList::factory()->create();
+        $corpo = $this->campanhaComPublico($sender, ['listas' => [$base->id]]);
+        $cabecalhos = ['X-API-Key' => self::CHAVE, 'Idempotency-Key' => 'rascunho-123'];
+
+        $id = $this->postJson('/api/v1/campaigns', $corpo, $cabecalhos)->assertStatus(201)->json('id');
+
+        // A mesma chamada, com as chaves do corpo em outra ordem: devolve a mesma campanha.
+        $this->postJson('/api/v1/campaigns', array_reverse($corpo, true), $cabecalhos)
+            ->assertOk()
+            ->assertHeader('Idempotent-Replayed', 'true')
+            ->assertJsonPath('id', $id);
+
+        $this->postJson('/api/v1/campaigns', ['nome' => 'Outra'] + $corpo, $cabecalhos)->assertStatus(409);
+        $this->assertSame(1, Campaign::query()->count());
+        $this->assertSame('padrao', Campaign::query()->sole()->api_cliente);
+
+        // A mesma chave vinda de outro cliente é outra campanha.
+        $marketing = str_repeat('m', 40);
+        config(['disparo.api_keys' => 'marketing:'.$marketing]);
+        $this->postJson('/api/v1/campaigns', $corpo, ['X-API-Key' => $marketing, 'Idempotency-Key' => 'rascunho-123'])
+            ->assertStatus(201)
+            ->assertJsonPath('api_cliente', 'marketing');
+
+        // Sem a chave, cada chamada cria uma campanha.
+        $this->postJson('/api/v1/campaigns', $corpo, ['X-API-Key' => self::CHAVE])->assertStatus(201);
+        $this->assertSame(3, Campaign::query()->count());
+
+        $this->postJson('/api/v1/campaigns', $corpo, ['X-API-Key' => self::CHAVE, 'Idempotency-Key' => str_repeat('k', 101)])->assertStatus(422);
+    }
+
+    /**
+     * Público por account_id: conta com contato entra direto; conta sem contato vem do KYC (telefone e nome)
+     * e vira contato; a que não pode receber fica em publico_rejeitados com o motivo.
+     */
+    public function test_publico_por_account_id_cria_contatos_do_kyc_e_registra_rejeitadas(): void
+    {
+        config(['disparo.unicoapi.contas_endpoint' => 'https://kyc.test/api/disparo/contas', 'disparo.unicoapi.sellers_key' => 'chave-do-kyc']);
+        Http::swap(new HttpFactory);
+        Http::fake(['kyc.test/*' => Http::response([
+            'data' => [
+                ['account_id' => 20, 'telefone' => '5521987650020', 'nome' => 'ana souza'],
+                ['account_id' => 30, 'telefone' => null, 'nome' => 'Sem Telefone'],
+                ['account_id' => 99, 'telefone' => '5521987650099', 'nome' => 'Não pedida'],
+            ],
+            'rejeitadas' => [['account_id' => 40, 'motivo' => 'conta_bloqueada']],
+        ])]);
+
+        $sender = Sender::factory()->create();
+        $existente = Contact::factory()->create();
+        $existente->account_id = '10';
+        $existente->save();
+
+        $resposta = $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['account_ids' => [10, 20, 30, 40, 50, '20']]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(201)
+            ->assertJsonPath('publico.account_ids', ['10', '20', '30', '40', '50']);
+
+        $this->assertEqualsCanonicalizing([
+            ['account_id' => '30', 'motivo' => 'conta_sem_telefone'],
+            ['account_id' => '40', 'motivo' => 'conta_bloqueada'],
+            ['account_id' => '50', 'motivo' => 'conta_nao_encontrada'],
+        ], $resposta->json('publico_rejeitados'));
+
+        // Só as contas sem contato foram ao KYC, com a chave dos sellers.
+        Http::assertSent(fn ($request): bool => str_contains(urldecode($request->url()), 'ids=20,30,40,50')
+            && $request->header('X-API-Key') === ['chave-do-kyc']);
+
+        $novo = Contact::query()->where('account_id', '20')->sole();
+        $this->assertSame('+5521987650020', $novo->telefone);
+        $this->assertSame('unicopag', $novo->origem);
+        $this->assertSame('cliente_ativo', $novo->consentimento_origem);
+        $this->assertFalse(Contact::query()->where('account_id', '99')->exists());
+
+        $campanha = Campaign::query()->findOrFail($resposta->json('id'));
+        $this->assertEqualsCanonicalizing(['10', '20'], app(MontadorDePublico::class)->queryDoPublico($campanha)->pluck('account_id')->all());
+    }
+
+    public function test_publico_por_account_id_com_kyc_fora_do_ar_nao_cria_nada(): void
+    {
+        config(['disparo.unicoapi.contas_endpoint' => 'https://kyc.test/api/disparo/contas', 'disparo.unicoapi.sellers_key' => 'chave-do-kyc']);
+        Http::swap(new HttpFactory);
+        Http::fake(['kyc.test/*' => Http::response(['message' => 'erro'], 500)]);
+        $sender = Sender::factory()->create();
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['account_ids' => [20]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(503);
+        $this->assertSame(0, Campaign::query()->count());
+        $this->assertSame(0, Contact::query()->count());
+
+        // Sem a rota do KYC configurada, a conta sem contato é rejeitada e a campanha é criada.
+        config(['disparo.unicoapi.contas_endpoint' => null]);
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['account_ids' => [20]]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(201)
+            ->assertJsonPath('publico_rejeitados.0.motivo', 'conta_nao_encontrada');
+
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['account_ids' => range(1, 1001)]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico.account_ids' => 'No máximo 1000 contas']);
+        $this->postJson('/api/v1/campaigns', $this->campanhaComPublico($sender, ['account_ids' => ['abc']]), ['X-API-Key' => self::CHAVE])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['publico.account_ids.0']);
     }
 
     /**

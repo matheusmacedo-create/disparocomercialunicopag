@@ -16,8 +16,14 @@ return [
     // APP_KEY (key:generate o trocaria e todo hash deixaria de casar) e nunca roda. Produção não sobe sem ele.
     'hash_pepper' => env('DISPARO_HASH_PEPPER'),
 
-    // X-API-Key da API v1 (/api/v1: MCP, KYC lendo e gravando supressões). Vazio = API desligada (503).
+    // X-API-Key da API v1 (/api/v1: MCP, KYC lendo e gravando supressões). Vale como o cliente `padrao`.
+    // Sem esta e sem API_KEYS = API desligada (503).
     'api_key' => env('API_KEY'),
+
+    // Uma chave por integração: "marketing:chave,kyc:outra" (nome a-z0-9_-, chave com 32+ caracteres;
+    // `php artisan disparo:gerar-chave-api marketing` gera uma). O nome vai para a trilha e para a origem
+    // das supressões gravadas pela API.
+    'api_keys' => env('API_KEYS'),
 
     // Teto que nenhum remetente ultrapassa, mesmo editado no painel (o incidente foi 650 num dia).
     'teto_maximo_absoluto' => (int) env('DISPARO_TETO_MAXIMO_ABSOLUTO', 1000),
@@ -228,6 +234,9 @@ return [
         // A lista vive no KYC (`GET /api/disparo/sellers-inativos`, chave DISPARO_API_KEY de lá); sem esta,
         // usa a mesma chave do cadastro.
         'sellers_key' => env('UNICOPAG_SELLERS_KEY'),
+        // Contas por id para o público por account_id (`GET /api/disparo/contas?ids=` do KYC, mesma chave dos
+        // sellers): telefone e nome de quem pode receber campanha, e as rejeitadas com o motivo.
+        'contas_endpoint' => env('UNICOPAG_CONTAS_ENDPOINT'),
         // Cache do cadastro já normalizado (telefone E.164 e nome), por conta.
         'cache_cadastro_horas' => 24,
         'timeout' => 8,

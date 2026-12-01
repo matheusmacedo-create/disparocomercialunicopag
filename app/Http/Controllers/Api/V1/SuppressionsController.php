@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\ApiKeyMiddleware;
 use App\Models\Contact;
 use App\Models\ContactEvent;
 use App\Models\Suppression;
+use App\Support\ClientesDaApi;
 use App\Support\Mask;
 use App\Support\Telefone;
 use Illuminate\Http\JsonResponse;
@@ -30,6 +32,8 @@ final class SuppressionsController extends Controller
     private const LIMITE_PADRAO = 500;
 
     private const LIMITE_MAXIMO = 5000;
+
+    public const CONSULTA_MAXIMO = 1000;
 
     public function index(Request $request): JsonResponse
     {
@@ -68,6 +72,57 @@ final class SuppressionsController extends Controller
         ]);
     }
 
+    /**
+     * POST /api/v1/suppressions/consulta  {"telefones": [...]}  até {@see self::CONSULTA_MAXIMO} por chamada:
+     * quais estão bloqueados agora. Para quem tem o telefone em claro e não tem o pepper do HMAC (o painel de
+     * marketing): a lista do GET vem só em hash. Devolve o telefone como veio, para o cliente casar.
+     */
+    public function consultar(Request $request): JsonResponse
+    {
+        $dados = $request->validate([
+            'telefones' => ['required', 'array', 'min:1', 'max:'.self::CONSULTA_MAXIMO],
+            'telefones.*' => ['required', 'string', 'max:30'],
+        ]);
+
+        $porHash = [];
+        $invalidos = [];
+
+        foreach (array_values(array_unique(array_map('strval', $dados['telefones']))) as $informado) {
+            $telefone = Telefone::canonico($informado);
+
+            if ($telefone === null) {
+                $invalidos[] = $informado;
+
+                continue;
+            }
+
+            $porHash[Telefone::hash($telefone)][] = $informado;
+        }
+
+        $bloqueados = [];
+
+        foreach (array_chunk(array_keys($porHash), 500) as $lote) {
+            Suppression::query()->vigentes()->whereIn('telefone_hash', $lote)->orderBy('id')->get()
+                ->each(function (Suppression $s) use ($porHash, &$bloqueados): void {
+                    foreach ($porHash[$s->telefone_hash] ?? [] as $informado) {
+                        $bloqueados[] = [
+                            'telefone' => $informado,
+                            'escopo' => $s->escopo,
+                            'sender_id' => $s->sender_id,
+                            'motivo' => $s->motivo,
+                            'desde' => $s->created_at?->toIso8601String(),
+                        ];
+                    }
+                });
+        }
+
+        return response()->json([
+            'bloqueados' => $bloqueados,
+            'invalidos' => $invalidos,
+            'consultados' => count($porHash) + count($invalidos),
+        ]);
+    }
+
     public function store(Request $request): JsonResponse
     {
         $dados = $request->validate([
@@ -82,7 +137,9 @@ final class SuppressionsController extends Controller
 
         $escopo = (string) ($dados['escopo'] ?? Suppression::ESCOPO_TUDO);
         $motivo = (string) ($dados['motivo'] ?? Suppression::MOTIVO_HISTORICO);
-        $origem = (string) ($dados['origem'] ?? 'api');
+        // Sem origem informada, a origem é o cliente da chave (`api` para a chave antiga).
+        $cliente = ApiKeyMiddleware::cliente($request);
+        $origem = (string) ($dados['origem'] ?? ($cliente === ClientesDaApi::PADRAO ? 'api' : $cliente));
         $detalhes = isset($dados['detalhes']) ? Mask::scrub((string) $dados['detalhes']) : null;
         $senderId = isset($dados['sender_id']) ? (int) $dados['sender_id'] : null;
 
