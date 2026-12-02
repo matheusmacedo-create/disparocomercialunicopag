@@ -57,8 +57,10 @@ Testes: `composer test` (PHPUnit; Kapso e Meta sempre por `Http::fake`). Estilo:
 | `disparo:diagnostico` | cron, worker, interruptor, pepper, remetentes, webhooks |
 | `disparo:podar` | retenção (LGPD): conteúdo > 180 d, leads parados > 12 meses, exportações, webhook_calls |
 
-API `/api/v1` (header `X-API-Key`): `health`, `suppressions` (GET/POST, compartilhada com o KYC), `senders/{id}/templates`,
-`contacts/{telefone}` (mascarado), `campaigns` (só rascunho; aprovar e iniciar são do painel). Webhooks:
+API `/api/v1` (header `X-API-Key`, uma chave por cliente em `API_KEYS`; `disparo:gerar-chave-api` gera):
+`health`, `suppressions` (GET/POST, compartilhada com o KYC; `POST suppressions/consulta` por telefone),
+`senders/{id}/templates`, `contacts/{telefone}` (mascarado), `campaigns` (só rascunho, com `Idempotency-Key` e
+público por `account_id`; aprovar e iniciar são do painel). Detalhes na KB, seção 11. Webhooks:
 `POST /api/webhooks/kapso/{webhook_key}` e `GET|POST /api/webhooks/meta`.
 
 Deploy: `doc/DEPLOY_FORGE.md` e `deploy/forge-deploy.sh`.

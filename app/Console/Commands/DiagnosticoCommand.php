@@ -10,6 +10,7 @@ use App\Models\WebhookCall;
 use App\Models\WhatsappMessage;
 use App\Services\WhatsApp\WhatsAppClientFactory;
 use App\Support\Batimentos;
+use App\Support\ClientesDaApi;
 use App\Support\Permissions;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
@@ -49,7 +50,12 @@ final class DiagnosticoCommand extends Command
         $envio = (bool) config('disparo.envio_habilitado');
         $this->conferir('Interruptor de envio', $envio ? 'ok' : 'warn', $envio ? 'LIGADO: campanhas aprovadas saem de verdade' : 'SIMULAÇÃO (DISPARO_ENVIO_HABILITADO=false): nada sai, campanhas rodam como prévia executada');
         $this->conferir('Pepper dos hashes (DISPARO_HASH_PEPPER)', filled(config('disparo.hash_pepper')) ? 'ok' : 'fail', filled(config('disparo.hash_pepper')) ? 'definido (nunca troque depois do primeiro import)' : 'vazio: nenhum hash de telefone é gerado, nada importa nem bloqueia');
-        $this->conferir('API v1 (API_KEY)', filled(config('disparo.api_key')) ? 'ok' : 'warn', filled(config('disparo.api_key')) ? 'definida' : 'vazia: /api/v1 responde 503 (MCP e KYC sem acesso)');
+        $clientesDaApi = array_keys(ClientesDaApi::chaves());
+        $this->conferir('API v1 (API_KEY, API_KEYS)', $clientesDaApi !== [] ? 'ok' : 'warn', $clientesDaApi !== [] ? 'clientes: '.implode(', ', $clientesDaApi) : 'vazias: /api/v1 responde 503 (MCP, KYC e marketing sem acesso)');
+
+        if (($ignoradas = ClientesDaApi::ignoradas()) !== []) {
+            $this->conferir('API_KEYS ignoradas', 'warn', implode(', ', $ignoradas).': nome fora de a-z0-9_-, repetido ou chave com menos de '.ClientesDaApi::TAMANHO_MINIMO.' caracteres');
+        }
         $this->conferir('Discord (alertas)', filled(config('disparo.discord.webhook_url')) ? 'ok' : 'warn', filled(config('disparo.discord.webhook_url')) ? 'configurado' : 'vazio: alertas só no log');
 
         $this->conferirRemetentes($clientes);

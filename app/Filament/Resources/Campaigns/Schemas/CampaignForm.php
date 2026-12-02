@@ -10,6 +10,7 @@ use App\Models\MessageTemplate;
 use App\Models\Segment;
 use App\Models\Sender;
 use App\Models\Tag;
+use App\Services\Campanhas\PublicoDaCampanha;
 use App\Support\Permissions;
 use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\DateTimePicker;
@@ -131,6 +132,15 @@ class CampaignForm
                             ->multiple()
                             ->options(fn (): array => Tag::query()->orderBy('nome')->pluck('nome', 'id')->all())
                             ->searchable(),
+                        Placeholder::make('contas_da_api')
+                            ->label('Contas (pela API)')
+                            ->content(fn (?Campaign $record): string => sprintf(
+                                '%d conta(s) por account_id; %d não viraram contato (veja os motivos na prévia). Editar as bases acima não muda as contas.',
+                                count(PublicoDaCampanha::contas((array) ($record?->publico ?? []))),
+                                count((array) ($record?->publico_rejeitados ?? [])),
+                            ))
+                            ->visible(fn (?Campaign $record): bool => PublicoDaCampanha::contas((array) ($record?->publico ?? [])) !== [])
+                            ->columnSpanFull(),
                     ]),
 
                 Section::make('Regras e agenda')
@@ -242,7 +252,7 @@ class CampaignForm
         $data['template_nome'] = (string) $nome;
         $data['template_idioma'] = $idioma ?? 'pt_BR';
         $data['variaveis'] = MapeamentoDeVariaveis::variaveis($template, (array) ($data['mapeamento'] ?? []), (array) ($data['variaveis'] ?? []));
-        $data['publico'] = self::limparPublico((array) ($data['publico'] ?? []));
+        $data['publico'] = PublicoDaCampanha::limpar((array) ($data['publico'] ?? []));
         $data['regras'] = self::limparRegras((array) ($data['regras'] ?? []), $template);
         $data['prioridade'] = max(1, min(9, (int) ($data['prioridade'] ?? 5)));
 
@@ -262,37 +272,6 @@ class CampaignForm
         $data['mapeamento'] = MapeamentoDeVariaveis::mapeamento($template, ((array) ($data['variaveis'] ?? []))['corpo'] ?? null);
 
         return $data;
-    }
-
-    /**
-     * @param  array<string, mixed>  $publico
-     * @return array<string, mixed>
-     */
-    private static function limparPublico(array $publico): array
-    {
-        $ids = fn (mixed $valores): array => array_values(array_filter(array_map('intval', (array) ($valores ?? []))));
-        $limpo = [];
-
-        foreach (['listas', 'excluir_listas', 'excluir_tags'] as $chave) {
-            if (($lista = $ids($publico[$chave] ?? null)) !== []) {
-                $limpo[$chave] = $lista;
-            }
-        }
-
-        if ((int) ($publico['segment_id'] ?? 0) > 0) {
-            $limpo['segment_id'] = (int) $publico['segment_id'];
-        }
-
-        $anterior = (array) ($publico['campanha_anterior'] ?? []);
-
-        if ((int) ($anterior['campaign_id'] ?? 0) > 0) {
-            $limpo['campanha_anterior'] = [
-                'campaign_id' => (int) $anterior['campaign_id'],
-                'status' => array_values(array_filter(array_map('strval', (array) ($anterior['status'] ?? [])))),
-            ];
-        }
-
-        return $limpo;
     }
 
     /**

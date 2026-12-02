@@ -20,6 +20,8 @@ use Illuminate\Support\Facades\Http;
  *    (endereço, nascimento, faturamento) não é da finalidade desta ferramenta.
  *  - Sellers inativos: `UNICOPAG_SELLERS_ENDPOINT` (contrato JSON: account_id, telefone?, nome?, email?,
  *    ultima_venda_em?, dias_sem_venda?, etapa?, aprovado_em?). Sem o endpoint, a fonte é o arquivo.
+ *  - Contas por id: `UNICOPAG_CONTAS_ENDPOINT` (rota `GET /api/disparo/contas?ids=` do KYC, mesma chave dos
+ *    sellers), para o público por account_id da API de campanhas.
  */
 class UnicopagClient
 {
@@ -28,6 +30,9 @@ class UnicopagClient
 
     /** Nome de quem se cadastrou, do mais específico ao menos (no topo, `name` é a razão social da PJ). */
     private const CHAVES_DE_NOME = ['register.name', 'register.nome', 'register.responsible_name', 'register.contact_name', 'additional_info.name', 'responsible_name', 'contact_name', 'owner.name', 'user.name', 'name', 'nome'];
+
+    /** Contas por chamada à rota de contas do KYC (o KYC aceita até 1.000; o lote menor encurta a URL). */
+    private const LOTE_DE_CONTAS = 200;
 
     private const CHAVES_DE_EMPRESA = ['register.trade_name', 'register.nome_fantasia', 'register.store_name', 'trade_name', 'nome_fantasia', 'store_name', 'legal_name', 'razao_social', 'company_name'];
 
@@ -110,6 +115,58 @@ class UnicopagClient
         }
 
         return $sellers;
+    }
+
+    public function contasConfigurado(): bool
+    {
+        return filled($this->chaveDosSellers()) && filled(config('disparo.unicoapi.contas_endpoint'))
+            && (filled(config('disparo.unicoapi.base_url')) || preg_match('#^https?://#i', (string) config('disparo.unicoapi.contas_endpoint')) === 1);
+    }
+
+    /**
+     * Contas por id no KYC (`GET /api/disparo/contas?ids=`), para o público por account_id: as que podem
+     * receber campanha, com telefone (E.164, já canônico) e nome, e as rejeitadas com o motivo do KYC. Uma
+     * chamada por lote de {@see self::LOTE_DE_CONTAS}.
+     *
+     * @param  list<string>  $ids
+     * @return array{contas: list<array{account_id: string, telefone: ?string, nome: ?string}>, rejeitadas: list<array{account_id: string, motivo: string}>}
+     */
+    public function contas(array $ids): array
+    {
+        if (! $this->contasConfigurado()) {
+            throw new UnicopagException('UNICOPAG_CONTAS_ENDPOINT (e a chave dos sellers) não configurados: o público por account_id só usa contatos que já existem.');
+        }
+
+        $contas = [];
+        $rejeitadas = [];
+
+        foreach (array_chunk(array_values(array_unique($ids)), self::LOTE_DE_CONTAS) as $lote) {
+            $endpoint = (string) config('disparo.unicoapi.contas_endpoint');
+            $endpoint .= (str_contains($endpoint, '?') ? '&' : '?').'ids='.implode(',', array_map('rawurlencode', $lote));
+            $json = $this->get($endpoint, [], $this->chaveDosSellers()) ?? [];
+
+            foreach (self::listaDe(['data' => $json['data'] ?? []]) as $item) {
+                $conta = trim((string) ($item['account_id'] ?? ''));
+
+                if ($conta !== '') {
+                    $contas[] = [
+                        'account_id' => $conta,
+                        'telefone' => Telefone::canonico(is_scalar($item['telefone'] ?? null) ? (string) $item['telefone'] : null),
+                        'nome' => Contact::nomeHigienizado(is_string($item['nome'] ?? null) ? $item['nome'] : null),
+                    ];
+                }
+            }
+
+            foreach ((array) ($json['rejeitadas'] ?? []) as $item) {
+                $conta = is_array($item) ? trim((string) ($item['account_id'] ?? '')) : '';
+
+                if ($conta !== '') {
+                    $rejeitadas[] = ['account_id' => $conta, 'motivo' => mb_substr((string) ($item['motivo'] ?? 'conta_nao_encontrada'), 0, 40)];
+                }
+            }
+        }
+
+        return ['contas' => $contas, 'rejeitadas' => $rejeitadas];
     }
 
     /**

@@ -29,6 +29,13 @@ class EditCampaign extends EditRecord
 
     protected function mutateFormDataBeforeSave(array $data): array
     {
+        // As contas do público vêm só pela API (sem campo no formulário): editar o resto não as apaga.
+        $contas = ((array) ($this->getRecord()->publico ?? []))['account_ids'] ?? null;
+
+        if (filled($contas)) {
+            $data['publico'] = ((array) ($data['publico'] ?? [])) + ['account_ids' => $contas];
+        }
+
         return CampaignForm::antesDeGravar($data);
     }
 

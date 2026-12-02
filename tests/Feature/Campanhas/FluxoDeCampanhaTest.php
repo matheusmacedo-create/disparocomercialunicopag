@@ -254,6 +254,34 @@ class FluxoDeCampanhaTest extends TestCase
         } catch (ValidationException $e) {
             $this->assertStringContainsString('Defina o público', implode(' ', $e->errors()['campanha']));
         }
+
+        // Rascunho gravado pela API antes da validação: a exclusão com nome errado seria ignorada.
+        $antiga = $this->campanha(['publico' => ['listas' => [$this->lista->id], 'excluir_base' => [$this->lista->id]]]);
+
+        try {
+            app(FluxoDeCampanha::class)->simular($antiga, $admin);
+            $this->fail('chave desconhecida no público');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('chave que o Disparo não lê (excluir_base)', implode(' ', $e->errors()['campanha']));
+        }
+    }
+
+    /** Público por account_id: só os contatos das contas entram, e a conta que não virou contato conta na prévia. */
+    public function test_previa_do_publico_por_account_id_conta_as_rejeitadas(): void
+    {
+        $admin = $this->usuario(Permissions::ROLE_ADMIN);
+        $contato = $this->lista->contacts()->firstOrFail();
+        $contato->account_id = '777';
+        $contato->save();
+
+        $campanha = $this->campanha(['publico' => ['account_ids' => ['777', '888']]]);
+        $campanha->forceFill(['publico_rejeitados' => [['account_id' => '888', 'motivo' => 'conta_sem_telefone']]])->save();
+
+        $resumo = app(FluxoDeCampanha::class)->simular($campanha->refresh(), $admin);
+
+        $this->assertSame(2, $resumo['total']);
+        $this->assertSame(1, $resumo['elegiveis']);
+        $this->assertSame(['conta_sem_telefone' => 1], $resumo['motivos']);
     }
 
     /** `status`/`aprovado_por` fora do $fillable: um `set()` forjado no Livewire não aprova nada. */

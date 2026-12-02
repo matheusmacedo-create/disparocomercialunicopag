@@ -34,6 +34,7 @@ Route::prefix('v1')->middleware([ApiKeyMiddleware::class, 'throttle:300,1'])->gr
     Route::get('health', HealthController::class)->name('api.v1.health');
     Route::get('suppressions', [SuppressionsController::class, 'index'])->name('api.v1.suppressions.index');
     Route::post('suppressions', [SuppressionsController::class, 'store'])->name('api.v1.suppressions.store');
+    Route::post('suppressions/consulta', [SuppressionsController::class, 'consultar'])->name('api.v1.suppressions.consultar');
     Route::get('senders/{id}/templates', [SendersController::class, 'templates'])->whereNumber('id')->name('api.v1.senders.templates');
     Route::get('contacts/{telefone}', [ContactsController::class, 'show'])->name('api.v1.contacts.show');
     Route::post('campaigns', [CampaignsController::class, 'store'])->name('api.v1.campaigns.store');
